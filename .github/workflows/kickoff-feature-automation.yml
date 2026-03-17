@@ -1,0 +1,140 @@
+name: Kickoff Feature Automation
+
+on:
+  issues:
+    types: [opened, reopened]
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  kickoff-feature:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate Feature Kickoff with Copilot
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const issueBody = context.payload.issue.body || '';
+            const issueTitle = context.payload.issue.title || '';
+            
+            // Read the kickoff-feature prompt
+            const fs = require('fs');
+            const kickoffPrompt = fs.readFileSync('.github/prompts/kickoff-feature.prompt.md', 'utf8');
+            const learnPrompt = fs.readFileSync('.github/prompts/learn-feature-request.prompt.md', 'utf8');
+            const createTestPlanPrompt = fs.readFileSync('.github/prompts/create-test-plan.prompt.md', 'utf8');
+            
+            // Construct the full context for Copilot
+            const systemPrompt = `You are an AI assistant helping with feature development lifecycle.
+            
+            ${kickoffPrompt}
+            
+            LEARN FEATURE REQUEST PROMPT:
+            ${learnPrompt}
+            
+            CREATE TEST PLAN PROMPT:
+            ${createTestPlanPrompt}
+            
+            Follow the kickoff-feature workflow:
+            1. First apply the learn-feature-request approach to shape the requirements
+            2. Then apply the create-test-plan approach to generate the Gherkin test plan
+            3. Output both artifacts in your response
+            
+            Format your response with clear sections:
+            ## Feature Analysis (learn-feature-request output)
+            [5-section shaped requirements]
+            
+            ## Test Plan (create-test-plan output)
+            [Gherkin feature file content]`;
+            
+            const userPrompt = `Feature Request Issue:
+            Title: ${issueTitle}
+            
+            Body:
+            ${issueBody}
+            
+            Please analyze this feature request and generate:
+            1. Shaped requirements (5 sections from learn-feature-request)
+            2. Gherkin test plan (from create-test-plan)`;
+            
+            try {
+              // Call GitHub Models API (Copilot-powered)
+              const response = await fetch('https://models.inference.ai.azure.com/chat/completions', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'Authorization': `Bearer ${{ secrets.GITHUB_TOKEN }}`
+                },
+                body: JSON.stringify({
+                  messages: [
+                    { role: 'system', content: systemPrompt },
+                    { role: 'user', content: userPrompt }
+                  ],
+                  model: 'gpt-4o',
+                  temperature: 0.7,
+                  max_tokens: 4000
+                })
+              });
+              
+              if (!response.ok) {
+                throw new Error(`API call failed: ${response.status} ${response.statusText}`);
+              }
+              
+              const data = await response.json();
+              const generatedContent = data.choices[0].message.content;
+              
+              // Post the result as a comment
+              const commentBody = `## 🤖 Copilot Feature Kickoff Complete
+              
+            ${generatedContent}
+            
+            ___
+            
+            *Generated using [\`/kickoff-feature\`](.github/prompts/kickoff-feature.prompt.md) prompt*
+            *Workflow: [\`learn-feature-request\`](.github/prompts/learn-feature-request.prompt.md) → [\`create-test-plan\`](.github/prompts/create-test-plan.prompt.md)*`;
+              
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.issue.number,
+                body: commentBody
+              });
+              
+              console.log('✅ Feature kickoff completed successfully');
+              
+            } catch (error) {
+              console.error('❌ Error generating feature kickoff:', error);
+              
+              // Fallback: Post manual template
+              const fallbackComment = `## ⚠️ Automated Feature Kickoff Failed
+              
+            Unable to automatically generate the feature analysis and test plan. Please manually apply the following prompts:
+            
+            ### Step 1: Learn Feature Request
+            Use [\`/learn-feature-request\`](.github/prompts/learn-feature-request.prompt.md) to shape the requirements into 5 sections:
+            - Section A: Outcome & Intent
+            - Section B: Scope Boundaries (Hard/Soft)
+            - Section C: Preconditions & Assumptions  
+            - Section D: Ambiguity & Risk Surface
+            - Section E: Business Rules & Scenario Seeds
+            
+            ### Step 2: Create Test Plan
+            Use [\`/create-test-plan\`](.github/prompts/create-test-plan.prompt.md) to generate the Gherkin feature file.
+            
+            ___
+            
+            *Error: ${error.message}*`;
+              
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.payload.issue.number,
+                body: fallbackComment
+              });
+            }

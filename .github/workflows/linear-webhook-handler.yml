@@ -1,0 +1,97 @@
+name: Linear Issue Sync
+
+on:
+  repository_dispatch:
+    types: [linear-issue-created]
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  create-github-issue:
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Parse Linear Payload and Create GitHub Issue
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            // Parse Linear webhook payload
+            const linearPayload = context.payload.client_payload;
+            
+            const linearIssueTitle = linearPayload.data?.title || 'Untitled Issue';
+            const linearIssueDescription = linearPayload.data?.description || '';
+            const linearIssueUrl = linearPayload.data?.url || '';
+            const linearIssueId = linearPayload.data?.id || '';
+            const linearTeam = linearPayload.data?.team?.name || 'Unknown';
+            const linearPriority = linearPayload.data?.priority || 0;
+            const linearLabels = linearPayload.data?.labels?.map(l => l.name) || [];
+            
+            // Extract target repo from Linear issue body or labels
+            // Format: "repo: owner/repo-name" or label "repo:owner/repo-name"
+            let targetOwner = context.repo.owner;
+            let targetRepo = context.repo.repo;
+            
+            const repoMatch = linearIssueDescription.match(/repo:\s*([^\/\s]+)\/([^\s]+)/i);
+            if (repoMatch) {
+              targetOwner = repoMatch[1];
+              targetRepo = repoMatch[2];
+            } else {
+              const repoLabel = linearLabels.find(l => l.startsWith('repo:'));
+              if (repoLabel) {
+                const parts = repoLabel.split(':')[1].split('/');
+                targetOwner = parts[0];
+                targetRepo = parts[1];
+              }
+            }
+            
+            // Map Linear priority to GitHub labels
+            const priorityLabels = {
+              0: 'priority: none',
+              1: 'priority: urgent',
+              2: 'priority: high',
+              3: 'priority: medium',
+              4: 'priority: low'
+            };
+            
+            // Construct GitHub issue body with Linear context
+            const githubIssueBody = `## From Linear Issue
+            
+            **Linear Issue:** ${linearIssueUrl}
+            **Linear ID:** ${linearIssueId}
+            **Team:** ${linearTeam}
+            **Priority:** ${linearPriority} (${priorityLabels[linearPriority] || 'unknown'})
+            
+            ___
+            
+            ${linearIssueDescription}`;
+            
+            // Create GitHub issue in target repo
+            try {
+              const issue = await github.rest.issues.create({
+                owner: targetOwner,
+                repo: targetRepo,
+                title: linearIssueTitle,
+                body: githubIssueBody,
+                labels: [
+                  'from-linear',
+                  priorityLabels[linearPriority] || 'priority: none',
+                  ...linearLabels.filter(l => !l.startsWith('repo:'))
+                ]
+              });
+              
+              console.log(`✅ Created GitHub issue #${issue.data.number} in ${targetOwner}/${targetRepo}`);
+              console.log(`Issue URL: ${issue.data.html_url}`);
+              
+              // The kickoff-feature-automation workflow will automatically trigger
+              // on this new issue creation
+              
+            } catch (error) {
+              console.error('❌ Error creating GitHub issue:', error);
+              throw error;
+            }
